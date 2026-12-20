@@ -1,6 +1,8 @@
 """Service for downloading pending files from MinIO and saving them."""
 
 import logging
+import re
+
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -67,6 +69,9 @@ class SparkFormatsService(AbstractService):
             file_uid,
             message_type,
         ) in self.read_files(pending_files):
+
+            job_status: str = None
+
             try:
                 # save the file in its destination
                 self.save(
@@ -97,6 +102,8 @@ class SparkFormatsService(AbstractService):
                     },
                 ).send()
 
+                job_status = "SUCCESS"
+
             except Exception:
                 self.log.exception("Error pulling file %s", file_uid)
 
@@ -118,6 +125,28 @@ class SparkFormatsService(AbstractService):
                         "status": FilePullingStatus.ERROR_PULLING,
                         "status_message": f"Error pulling file {file_uid}",
                     },
+                ).send()
+
+                job_status = "FAILED"
+
+            finally:
+                # Register job run in data catalogue   
+                Trace.datahub(
+                    job={
+                        "dag_id": "OMIS",
+                        "task_id": "omis-pulling-service",
+                        "flow_name": "OMIS Data Reception",
+                        "airflow_run_id": f"type_{message_type}__msg_{message_id}__file_{file_uid}",
+                        "execution_ts": "execution_ts",
+                    }
+                ).load({
+                        "outputs_metadata": [
+                            {
+                                "dataset": self.get_logical_dataset_path(file_path),
+                            }
+                        ],
+                        "status": job_status,
+                    }
                 ).send()
 
     def read_files(
@@ -225,3 +254,17 @@ class SparkFormatsService(AbstractService):
 
         with open(local_path, encoding="utf-8") as downloaded_file:
             return downloaded_file.read()
+
+    def get_logical_dataset_path(file_path: str) -> str:
+        """Extract the logical dataset path before the date segment."""
+
+        parts = file_path.rstrip("/").split("/")
+
+        for index, part in enumerate(parts):
+            if re.fullmatch(r"\d{8}", part):
+                if index == 0:
+                    raise ValueError(f"Invalid dataset path: {file_path}")
+
+                return "/".join(parts[:index])
+
+        raise ValueError(f"Date segment not found in path: {file_path}")
