@@ -4,7 +4,7 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-RUN pip install --index-url 'https://u70891:D33ae012fD$.@nexus.bigdata.de.airbusds.corp/repository/ed-isdf-pypi/simple'  metadata-library
+RUN pip install --index-url 'https://u70891:D33ae012fD$.@nexus.bigdata.de.airbusds.corp/repository/ed-isdf-pypi/simple'  trace-core
 
 COPY . /app 
 
@@ -14,4 +14,10 @@ USER 999
 
 ENV PYTHONPATH=/app    
 
-CMD ["python", "src/app/main.py", "--env", "getafe", "--config_service", "bitbucket"]
+CMD [
+    "python",
+    "src/app/main.py",
+    "--environment", "getafe",
+    "--config-source", "bitbucket",
+    "--config-app-path", "omis-pulling-service"
+]

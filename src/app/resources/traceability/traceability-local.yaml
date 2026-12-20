@@ -1,0 +1,78 @@
+# TraceCore trace-delivery configuration for the selected environment.
+# This document is owned by TraceCore, unlike config-{env}.yaml which belongs
+# to the consuming application.
+#
+# Enabling a collector makes it available; it does not broadcast traces.
+# The application explicitly chooses a destination when creating each Trace.
+
+# Environment shared by TraceCore collectors and DataHub-managed assets.
+environment: LOCAL
+
+# Enable or disable TraceCore globally.
+enabled: true
+
+# Common metadata attached to traces unless explicitly overridden.
+context: {}
+
+# Dispatcher controls asynchronous delivery.
+# Shutdown behavior and retry policy are managed internally by TraceCore.
+dispatcher:
+  workers: 2
+  queue_size: 1000
+
+# The file-pulling manager uses its own PostgreSQL connection configuration.
+file-pulling-manager:
+  postgres:
+    host: postgres-service
+    port: 5432
+    database: application_db
+    username: application_user
+    password_env: APP_POSTGRES_PASSWORD
+
+logger:
+  loki:
+    enabled: true
+    
+# Each collector has its own destination-specific connection configuration.
+# Enabling a collector makes it available but does not select it automatically.
+collectors:
+  console:
+    enabled: true
+
+  kafka:
+    enabled: false
+    bootstrap_servers: localhost:9092
+    topic: traces
+    timeout_seconds: 5
+
+  loki:
+    enabled: false
+    url: http://localhost:3100/loki/api/v1/push
+    timeout_seconds: 5
+
+    # Keep high-cardinality identifiers such as trace_id and span_id in the
+    # log content rather than Loki labels.
+
+  postgres:
+    enabled: false
+    # This DSN is for trace persistence, not the application's business database.
+    # Supply credentials through environment variables or a secret provider.
+    dsn: http://localhost:55432
+    schema: public
+    table: traces
+    timeout_seconds: 5
+
+  datahub:
+    enabled: false
+    input: rest
+    url: http://localhost:8080
+    token: ergw5w45gw45gbw45yeyjkfkyuue5r
+    timeout_seconds: 5
+    # default values for urn building.
+    urn:
+      dataflow_orchestrator: local
+      dataflow_id: trace-core
+      dataflow_description: "TraceCore local development dataflow."
+      dataset_platform: unknown
+      dashboard_platform: unknown
+      dataflow_cluster: DEV

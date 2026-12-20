@@ -22,8 +22,7 @@ downloader:
   path: /files
 
 files_path:
-  download: tmp/download/
-  processed: tmp/processed/
+  download: /tmp/download/
 
 scheduler:
   cron: '*/10 * * * * *'
@@ -33,7 +32,7 @@ minio:
   port: ${MINIO_PORT}/
   user: ${MINIO_ACCESS_KEY}
   password: ${MINIO_SECRET_KEY}
-  bucket: data
+  bucket: eurodrone
   secure: False
   timeout: 1
-  folder_config: 'path.yaml'
+  folder_config: 'pulling/path.yaml'

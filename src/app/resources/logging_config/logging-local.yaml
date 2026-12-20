@@ -1,0 +1,69 @@
+version: 1
+
+formatters:
+  simpleFormatter:
+    format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    datefmt: "%Y-%m-%d %H:%M:%S"
+
+handlers:
+  consoleHandler:
+    class: logging.StreamHandler
+    level: DEBUG
+    formatter: simpleFormatter
+    stream: ext://sys.stdout
+
+loggers:
+  python_multipart:
+    level: ERROR
+    handlers: []
+    propagate: true
+
+  kafka:
+    level: ERROR
+    handlers: []
+    propagate: true
+
+  metadata:
+    level: DEBUG
+    handlers: []
+    propagate: true
+
+  uvicorn:
+    level: ERROR
+    handlers: []
+    propagate: true
+
+  traceability:
+    level: DEBUG
+    handlers: []
+    propagate: true
+
+  fastapi:
+    level: ERROR
+    handlers: []
+    propagate: true
+
+  urllib3:
+    level: ERROR
+    handlers: []
+    propagate: true
+
+  datahub:
+    level: ERROR
+    handlers: []
+    propagate: true
+
+  apscheduler:
+    level: ERROR
+    handlers: []
+    propagate: true
+
+  audit:
+    level: INFO
+    handlers: []
+    propagate: true
+
+root:
+  level: DEBUG
+  handlers:
+    - consoleHandler

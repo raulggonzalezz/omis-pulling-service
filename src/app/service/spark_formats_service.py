@@ -1,107 +1,227 @@
-import hashlib
+"""Service for downloading pending files from MinIO and saving them."""
+
 import logging
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Any
 
-from metadata.model.dataset import Dataset
-from metadata.model.trace import Trace
-from metadata.model.data_job import DataJob
-from metadata.model.message_status import PULLING, ERROR_PULLING, RECEIVED
-from metadata.tracker import track
+from minio.error import S3Error
+from trace_core.clients.file_pulling_manager import FilePullingStatus
+from trace_core.core.trace import Trace
+from typing_extensions import Self
 
-from src.app.config.app_config import AppConfig
+from src.app.config.app_config import AppConfig, get_app_config
 from src.app.service.abstract_service import AbstractService
 
-class SparkFormatsService(AbstractService):
 
-    _instance = None
+class SparkFormatsService(AbstractService):
+    """Download and process files registered in the file-pulling manager.
+
+    The service uses a singleton instance and records the final processing
+    status in the file-pulling manager and the ``qa_message`` Kafka topic.
+    Files that are not yet available in MinIO are skipped without changing
+    their current status.
+    """
+
+    _instance: "SparkFormatsService | None" = None
     _initialized = False
 
-    def __new__(cls, *args, **kwargs):
-        # Implement the Singleton pattern
-        if not cls._instance:
-            cls._instance = super(SparkFormatsService, cls).__new__(cls)
+    def __new__(
+        cls,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Self:
+        """Return the single shared instance of this service."""
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
         return cls._instance
 
-    def __init__(self, app_config: AppConfig = None):
-        # Evitar re-inicializar si la instancia ya existe (Patrón Singleton completo)
-        self.log = logging.getLogger(__name__)
+    def __init__(self, app_config: AppConfig | None = None) -> None:
+        """Initialize the service once using the application configuration.
+
+        Args:
+            app_config: Application configuration. The global configuration
+                is used when this argument is not provided.
+        """
         if SparkFormatsService._initialized:
             return
-        super().__init__(app_config.minio_client, app_config.folder_config)
-        self.qa_file_pulling_repository = app_config.qa_file_pulling_repository
-        self.download_path = app_config.download_path
+
+        self.log = logging.getLogger(__name__)
+        config_app = app_config or get_app_config()
+
+        super().__init__(config_app.minio_client, config_app.folder_config)
+
+        self.file_pulling_manager = config_app.file_pulling_manager
+        self.download_path = config_app.download_path
         SparkFormatsService._initialized = True
 
-    def execute(self):
-        pending_files = self.qa_file_pulling_repository.get_pending_messages()
-        # Read table
-        for file_path, file, dataset, message_id, file_uid, message_type, trace in self.read_files(pending_files):
+    def execute(self) -> None:
+        """Process pending files and record their final status."""
+        pending_files = self.file_pulling_manager.get_pending_files()
+
+        for (
+            file_path,
+            file_content,
+            _dataset,
+            message_id,
+            file_uid,
+            message_type,
+        ) in self.read_files(pending_files):
             try:
-                path = self.get_full_path(message_type, message_id, file_uid, file_path)
-                path_datahub = str(Path(path).parent)
-                trace.next_node.append(Dataset(platform='lakehouse', entity=path_datahub))
-                self.save(file_path, file, message_type, message_id, file_uid, trace)
+                # save the file in its destination
+                self.save(
+                    file_path,
+                    file_content,
+                    message_type,
+                    message_id,
+                    file_uid,
+                )
 
-                self.qa_file_pulling_repository.change_status(file_uid, RECEIVED)
-            except Exception as e:
-                self.log.error(f"Error al procesar/guardar el archivo {file_uid}: {e}")
-                self.qa_file_pulling_repository.change_status(file_uid, ERROR_PULLING)
+                # update the file pulling
+                self.file_pulling_manager.update_status(
+                    message_id,
+                    file_uid,
+                    FilePullingStatus.RECEIVED,
+                )
 
-    def read_files(self, pending_files):
+                # trace the status to qa_message
+                Trace.kafka(
+                    topic="qa_message",
+                    payload={
+                        "message_id": message_id,
+                        "file_uid": file_uid,
+                        "message_type": message_type,
+                        "file_path": file_path,
+                        "status": FilePullingStatus.RECEIVED,
+                        "status_message": f"File pulled {file_path}",
+                    },
+                ).send()
+
+            except Exception:
+                self.log.exception("Error pulling file %s", file_uid)
+
+                # update the file pulling
+                self.file_pulling_manager.update_status(
+                    message_id,
+                    file_uid,
+                    FilePullingStatus.ERROR_PULLING,
+                )
+
+                # trace the status to qa_message
+                Trace.kafka(
+                    topic="qa_message",
+                    payload={
+                        "message_id": message_id,
+                        "file_uid": file_uid,
+                        "message_type": message_type,
+                        "file_path": file_path,
+                        "status": FilePullingStatus.ERROR_PULLING,
+                        "status_message": f"Error pulling file {file_uid}",
+                    },
+                ).send()
+
+    def read_files(
+        self,
+        pending_files: Sequence[dict[str, Any]],
+    ) -> Iterator[tuple[str, str, Any, Any, Any, Any]]:
+        """Download pending files and yield their content and metadata.
+
+        Files that are not present in MinIO yet are skipped. Other download
+        or file-reading errors are recorded as ``ERROR_PULLING``.
+
+        Args:
+            pending_files: File metadata records returned by the file-pulling
+                manager.
+
+        Yields:
+            A tuple containing the local file path, file content, dataset
+            name, message ID, file UID, and message type.
+        """
         for pending_file in pending_files:
+            file_path = pending_file["file_path"]
+            message_id = pending_file["message_id"]
+            file_uid = pending_file["file_uid"]
+            message_type = pending_file["message_type"]
+
             try:
-                self.log.info(f"Try download...")
-                self.log.info(f"pending_file.file_path: {pending_file.file_path}")
-                trade_id = pending_file.trade_id
-                span_id = pending_file.span_id
-                metadata = pending_file.get_metadata()
-                metadata['message_id'] = metadata.get('message_id')
-                metadata['file_path'] = metadata.get('file_path')
-                metadata['message_file_uid'] = metadata.get('file_uid')
+                self.log.info(
+                    "Try download... pending_file.file_path: %s",
+                    file_path,
+                )
 
-                trace = Trace(
-                    data_job=DataJob(task="omis-pulling-service"),
-                    metadata = metadata,
-                    run_id=trade_id,
-                    trace_id=trade_id,
-                    span_id=span_id)
-                path_datahub = str(Path(pending_file.file_path).parent)
-                trace.last_node.append(Dataset(platform='PostgreSQL', entity='qa_file_pulling'))
-                trace.last_node.append(Dataset(platform='lakehouse', entity=path_datahub))
-                text = self.read_file(pending_file, trace=trace)
-                self.log.info('Finish read file')
+                file_content = self.read_file(pending_file)
+                if file_content is None:
+                    continue
 
-                yield f'{self.download_path}{pending_file.get_file_name()}', text, pending_file.dataset_name, pending_file.message_id, pending_file.file_uid, pending_file.message_type, trace
-            except Exception as e:
-                self.log.error(e)
-                if 'file reject' not in str(e):
-                    self.qa_file_pulling_repository.change_status(pending_file.file_uid, ERROR_PULLING)
-                continue
+                file_name = Path(file_path).name
 
-    @track(message='Reading file')
-    def read_file(self, pending_file, trace):
+                yield (
+                    f"{self.download_path}{file_name}",
+                    file_content,
+                    pending_file.get("dataset_name"),
+                    message_id,
+                    file_uid,
+                    message_type,
+                )
+
+            except Exception:
+                self.log.exception("Error processing file %s", file_uid)
+
+                # update the file pulling
+                self.file_pulling_manager.update_status(
+                    message_id,
+                    file_uid,
+                    FilePullingStatus.ERROR_PULLING,
+                )
+
+                # trace the status to qa_message
+                Trace.kafka(
+                    topic="qa_message",
+                    payload={
+                        "message_id": message_id,
+                        "file_uid": file_uid,
+                        "message_type": message_type,
+                        "file_path": file_path,
+                        "status": FilePullingStatus.ERROR_PULLING,
+                        "status_message": f"Error pulling file {file_uid}",
+                    },
+                ).send()
+
+    def read_file(self, pending_file: dict[str, Any]) -> str | None:
+        """Download a file from MinIO and return its UTF-8 content.
+
+        If MinIO reports that the object does not exist, return ``None`` so
+        the caller can leave the pending record unchanged. Other S3 errors
+        are propagated to the caller.
+
+        Args:
+            pending_file: Metadata record containing the file path and UID.
+
+        Returns:
+            The downloaded file content, or ``None`` if the object is absent.
+        """
+        file_uid = pending_file["file_uid"]
+        file_path = pending_file["file_path"]
+        file_name = Path(file_path).name
+        local_path = f"{self.download_path}{file_name}"
+
+        path_download = file_path.replace(
+            f"s3://{self.minio_client.bucket}/",
+            "",
+        )
+
+        self.log.info("path_download: %s", path_download)
+
         try:
-            self.qa_file_pulling_repository.change_status(pending_file.file_uid, PULLING)
-            new_path = f'{self.download_path}{pending_file.get_file_name()}'
-            path_download = pending_file.file_path.replace(f's3://{self.minio_client.bucket}/', '')
-            self.log.info(f"path_download: {path_download}")
-            self.minio_client.download_file(path_download, new_path)
+            self.minio_client.download_file(path_download, local_path)
+        except S3Error as error:
+            if error.code == "NoSuchKey":
+                self.log.info(
+                    "File is not available in MinIO yet: %s",
+                    file_uid,
+                )
+                return None
+            raise
 
-            h = hashlib.new("sha256")
-            with open(new_path, "rb") as f:
-                while chunk := f.read(8192):
-                    h.update(chunk)
-
-            text = ''
-            with open(new_path, "r", encoding="utf-8") as f:
-                text = f.read()
-
-            trace.status = PULLING
-            return text
-
-        except Exception as e:
-            trace.message = f'Error pulling file {pending_file.get_file_name()} in read operation: {e}'
-            trace.status = ERROR_PULLING
-            self.log.error(f'read_file: {e}', exc_info=True)
-            self.qa_file_pulling_repository.change_status(pending_file.file_uid, ERROR_PULLING)
-            raise e
+        with open(local_path, encoding="utf-8") as downloaded_file:
+            return downloaded_file.read()

@@ -1,9 +1,9 @@
 postgres:
-  dbname: ${POSTGRES_DBNAME}
-  user: ${POSTGRES_USER}
-  password: ${POSTGRES_PASSWORD}
-  host: ${POSTGRES_HOST}
-  port: ${POSTGRES_PORT}
+  dbname: "mydatabase"
+  user: "admin"
+  password: "admin123"
+  host: "localhost"
+  port: "5432"
   attempts: 10
   sleep: 1
 
@@ -21,19 +21,14 @@ format:
 downloader:
   path: /files
 
-files_path:
-  download: tmp/download/
-  processed: tmp/processed/
-
 scheduler:
   cron: '*/10 * * * * *'
 
-minio:
-  host: ${MINIO_HOST}
-  port: ${MINIO_PORT}/
-  user: ${MINIO_ACCESS_KEY}
-  password: ${MINIO_SECRET_KEY}
-  bucket: eurodrone
+minion:
+  host: localhost
+  port: 9000
+  user: minioadmin
+  password: minioadmin123
+  bucket: isdf
   secure: False
-  timeout: 1
-  folder_config: 'resources/path.yaml'
+  folder_config: 'path.yaml'

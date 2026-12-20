@@ -1,128 +1,179 @@
+"""Application configuration and TraceCore lifecycle manager."""
+
 import logging
-import os
+from logging.config import dictConfig
+from pathlib import Path
+from typing import Any
 
 import yaml
-from metadata.collectors.postgres_client import PostgresClient
-from metadata.config.config import Config
-from metadata.config.minio_client import MinioClient
 
-from src.app.repository.postgres_repository import QaFilePullingRepository
+from src.app.clients.minio_client import MinioClient
 
-
-def replace_secrets(yaml_file: str) -> str:
-    """
-    Replace secrets in the YAML file content with environment variable values.
-
-    :param yaml_file: Content of the YAML file as a string
-    :return: YAML content with secrets replaced
-    """
-    if '${' in yaml_file:
-        # Extract variable names between ${...}
-        secrets = map(lambda v: v.split('}')[0], filter(lambda w: '}' in w, yaml_file.split('${')))
-        for secret in secrets:
-            # Replace each secret with its corresponding environment variable
-            yaml_file = yaml_file.replace(f'${{{secret}}}', os.environ[secret])
-    return yaml_file
-
-
-def load_config(path: str) -> dict:
-    """
-    Load a YAML configuration file from disk, replacing any secrets with env vars.
-
-    :param path: Path to the YAML file
-    :return: Dictionary with loaded configuration
-    """
-    f = None
-    try:
-        f = open(path)
-        yaml_file = replace_secrets(f.read())
-        return yaml.safe_load(yaml_file)
-    finally:
-        if f is not None:
-            f.close()
-
-
-def load_args(args_list) -> dict:
-    """
-    Parse command-line arguments.
-
-    :param args_list: List of arguments, typically sys.argv
-    :return: Dictionary of key-value pairs (stripped of dashes)
-    """
-    args = {}
-    for i in range(len(args_list)):
-        if args_list[i].startswith("-"):
-            args[args_list[i].replace('-', '')] = args_list[i + 1]
-    return args
+from trace_core.clients.file_pulling_manager import FilePullingManager
+from trace_core.config.config import config as trace_core_config
+from trace_core.core.trace_core import TraceCore
 
 
 class AppConfig:
-    _instance = None
-    _initialized = False
+    """Application configuration and TraceCore lifecycle manager."""
 
-    def __new__(cls, *args, **kwargs):
-        # Implement the Singleton pattern
-        if not cls._instance:
-            cls._instance = super(AppConfig, cls).__new__(cls)
+    _instance: "AppConfig | None" = None
+    _initialized = False
+    _trace_core_initialized = False
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> "AppConfig":
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
         return cls._instance
 
-    def __init__(self, args_list=None):
-        if not self._initialized:
+    def __init__(self) -> None:
+        """Create the singleton shell; initialize resources through initialize()."""
 
+    @classmethod
+    def initialize(
+        cls,
+        environment: str,
+        config_source: str,
+        config_app_path: str,
+        resources_path: str | Path | None = None,
+    ) -> "AppConfig":
+        """Initialize TraceCore and the application clients."""
+        if cls._initialized:
+            return cls._instance
 
-            AppConfig._initialized = True
-            config = Config()
+        if trace_core_config.is_initialized:
+            raise RuntimeError(
+                "TraceCore configuration is already initialized. "
+                "AppConfig must own the application configuration lifecycle."
+            )
 
-            # # Load main configuration file
-            self.__properties = config.properties
-            #
-            # # Configure logging_config
-            # AppLogger(self.base_dir, self.__properties['logger']['path'], env=self.env).config_logger()
-            log = logging.getLogger(__name__)
-            self.__folder_config = config.load_config(self.__properties["minio"]["folder_config"])
-            log.info('Load config paths...')
+        instance = cls()
+        instance._resources_path = (
+            Path(resources_path).resolve() if resources_path is not None else None
+        )
+        minio_client = None
+        trace_core_started = False
 
+        try:
+            trace_core_config.initialize(
+                config_source=config_source,
+                config_app_path=config_app_path,
+                environment=environment,
+            )
 
-            # Initialize PostgreSQL client
-            self.__postgres_client = PostgresClient(self.__properties['postgres'])
-            self.__qa_file_pulling_repository = QaFilePullingRepository(self.__postgres_client, self.__properties['format'])
-            log.info('PostgreSQL client loaded...')
+            dictConfig(trace_core_config.logging)
+            TraceCore.initialize(trace_core_config)
+            trace_core_started = True
+            cls._trace_core_initialized = True
 
-            self.__download_path = self.__properties['files_path']['download']
-            self.__processed_path = self.__properties['files_path']['processed']
+            instance._properties = dict(trace_core_config.config)
+            instance._folder_config = instance._load_folder_config()
+            instance._download_path = instance._properties["files_path"]["download"]
+            instance._processed_path = instance._properties["files_path"]["processed"]
 
+            instance.minio_client = MinioClient(instance._properties["minio"])
+            minio_client = instance.minio_client
+            instance.file_pulling_manager = FilePullingManager()
 
-            # Initialize Minion client
-            self.__minion_client = MinioClient(self.properties['minio'])
-            log.info('Minion client loaded...')
+            cls._initialized = True
+
+            logging.getLogger(__name__).info(
+                "Application configuration and TraceCore initialized."
+            )
+            return instance
+
+        except Exception:
+            if minio_client is not None:
+                try:
+                    minio_client.close()
+                except Exception:
+                    logging.getLogger(__name__).exception(
+                        "Error closing MinIO after initialization failure."
+                    )
+
+            if trace_core_started:
+                try:
+                    TraceCore.shutdown()
+                except Exception:
+                    logging.getLogger(__name__).exception(
+                        "Error shutting down TraceCore after initialization failure."
+                    )
+
+            cls._trace_core_initialized = False
+            cls._initialized = False
+            cls._instance = None
+            raise
+
+    @classmethod
+    def get_instance(cls) -> "AppConfig":
+        """Return the initialized singleton."""
+        if not cls._initialized or cls._instance is None:
+            raise RuntimeError(
+                "AppConfig has not been initialized. "
+                "Call AppConfig.initialize() before accessing it."
+            )
+        return cls._instance
+
+    @staticmethod
+    def _load_folder_config() -> dict[str, Any]:
+        """Load the application file-path mapping YAML from the configured source."""
+        resource_path = trace_core_config.config["minio"]["folder_config"]
+        yaml_content = trace_core_config.read_resource(resource_path)
+        return yaml.safe_load(yaml_content)
+
+    @classmethod
+    def shutdown(cls) -> None:
+        """Release application clients, stop TraceCore, and reset the singleton."""
+        instance = cls._instance
+        shutdown_error = None
+
+        if instance is not None:
+            minio_client = getattr(instance, "minio_client", None)
+            if minio_client is not None:
+                try:
+                    minio_client.close()
+                except Exception as exc:
+                    shutdown_error = exc
+
+        try:
+            if cls._trace_core_initialized:
+                TraceCore.shutdown()
+        except Exception as exc:
+            if shutdown_error is None:
+                shutdown_error = exc
+            else:
+                logging.getLogger(__name__).exception(
+                    "Error shutting down TraceCore after a client shutdown failure."
+                )
+        finally:
+            cls._trace_core_initialized = False
+            cls._initialized = False
+            cls._instance = None
+
+        if shutdown_error is not None:
+            raise shutdown_error
 
     @property
-    def folder_config(self):
-        """Returns the folder config."""
-        return self.__folder_config
+    def folder_config(self) -> dict[str, Any]:
+        """Return the file-path mapping configuration."""
+        return self._folder_config
 
     @property
-    def properties(self):
-        """Returns the app properties."""
-        return self.__properties
+    def properties(self) -> dict[str, Any]:
+        """Return the application properties."""
+        return self._properties
 
     @property
-    def qa_file_pulling_repository(self):
-        """Returns the initialized qa file pulling repository."""
-        return self.__qa_file_pulling_repository
+    def download_path(self) -> str:
+        """Return the configured download path."""
+        return self._download_path
 
     @property
-    def minio_client(self):
-        """Returns the initialized minion client."""
-        return self.__minion_client
+    def processed_path(self) -> str:
+        """Return the configured processed path."""
+        return self._processed_path
 
-    @property
-    def download_path(self):
-        """Returns the download path."""
-        return self.__download_path
 
-    @property
-    def processed_path(self):
-        """Returns the processed path."""
-        return self.__processed_path
-
+def get_app_config() -> AppConfig:
+    """Return the initialized application configuration."""
+    return AppConfig.get_instance()

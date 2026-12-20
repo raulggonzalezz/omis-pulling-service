@@ -1,94 +1,167 @@
+"""Abstract service providing common MinIO storage operations."""
+
 import io
 import logging
 import os
 from datetime import datetime
-
-from metadata.model.trace import Trace
-from metadata.model.message_status import PENDING_PULLING, PULLING, ERROR_PULLING, PENDING_DECODING, RECEIVED
-from metadata.tracker import track
+from typing import Any
 
 log = logging.getLogger(__name__)
 
-def remove_file(path):
+
+def remove_file(path: str) -> None:
+    """Remove a local file.
+
+    Args:
+        path: Path to the local file to remove.
+
+    Logs an error if the file cannot be removed.
+    """
     try:
         os.remove(path)
-        log.debug(f"remove: {path}")
-    except Exception as e:
-        log.debug("Not found file. {}. {}".format(path, e), exc_info=True)
+        log.debug("Removed file: %s", path)
+    except Exception:
+        log.exception("Could not remove file: %s", path)
 
 
+def read_file(file: str) -> str | None:
+    """Read a local text file using UTF-8 encoding.
 
-def read_file(file):
+    Args:
+        file: Path to the local file.
+
+    Returns:
+        The file content, or None if the file cannot be read.
+    """
     try:
-        with open(file, 'r') as f:
-            content = f.read()
-        return content
-    except Exception as e:
-        log.error(e, exc_info=True)
+        with open(file, "r", encoding="utf-8") as file_handler:
+            return file_handler.read()
+    except Exception:
+        log.exception("Could not read file: %s", file)
+        return None
 
 
 class AbstractService:
+    """Provide common functionality for services storing files in MinIO.
 
-    def __init__(self, minio_client, folder_config):
+    This class handles destination path generation and file storage.
+    Functional status management and distributed tracing are delegated
+    to the concrete service implementations.
+    """
+
+    def __init__(
+        self,
+        minio_client: Any,
+        folder_config: dict[str, Any],
+    ) -> None:
+        """Initialize the service dependencies.
+
+        Args:
+            minio_client: MinIO client wrapper used for object storage.
+            folder_config: Configuration mapping message types to
+                destination folder and filename patterns.
+        """
         self.minio_client = minio_client
         self.folder_config = folder_config
-        self.log = logging.getLogger(self.__class__.__module__ + "." + self.__class__.__name__)
+        self.log = logging.getLogger(
+            f"{self.__class__.__module__}.{self.__class__.__name__}"
+        )
 
-    @track(message='Save file in minio')
-    def save(self, file_download_path, file, message_type, message_id, file_uid, trace: Trace):
-        self.log.info(f'Saving file... {file_download_path}')
-        path = self.get_full_path(message_type, message_id, file_uid, file_download_path)
-        trace.add_metadata('dest_location', path)
-        trace.metadata['dest_layer'] = 'raw'
+    def save(
+        self,
+        file_download_path: str,
+        file: str,
+        message_type: str,
+        message_id: str,
+        file_uid: str,
+    ) -> None:
+        """Save file content to MinIO and remove the local source file.
+
+        Args:
+            file_download_path: Local path of the downloaded source file.
+            file: File content to store.
+            message_type: Message type used to resolve the destination.
+            message_id: Message identifier.
+            file_uid: File identifier used as the sender identifier
+                in the destination filename.
+
+        Raises:
+            Exception: Propagates any error raised during MinIO storage.
+        """
+        self.log.info("Saving file: %s", file_download_path)
+
+        path = self.get_full_path(
+            message_type,
+            message_id,
+            file_uid,
+            file_download_path,
+        )
+
         try:
             self.minio_client.client.put_object(
                 bucket_name=self.minio_client.bucket,
                 object_name=path,
                 data=io.BytesIO(file.encode("utf-8")),
-                length=len(file)
+                length=len(file),
             )
-            self.log.info(f'Saved file in {path}')
-            trace.message = f"Saved pulled file in MinIO {file_download_path} dest_layer {trace.metadata['dest_layer']} path {path}"
-            trace.status = RECEIVED
-        except Exception as e:
-            self.log.error(f"save: {e}", exc_info=True)
-            trace.message = f"Error saving pulled file in MinIO {file_download_path} dest_layer {trace.metadata['dest_layer']} path {path}: {e}"
-            trace.status = ERROR_PULLING
-            raise e
-        # finally: TODO to let reuse the same file
-        #    remove_file(file_download_path)
+            self.log.info("Saved file in %s", path)
 
-    def get_full_path(self, message_type, msg_id, sender_id, file_download_path):
-        """
-        Generate the full path for storing a file in MinIO, based on metadata and the current date.
-        :param message_type:
-        :param msg_id:
-        :param sender_id:
-        :param file_download_path:
-        :return: String representing the full object path in MinIO.
+        except Exception:
+            self.log.exception("Error saving file to MinIO: %s", path)
+            raise
+
+        finally:
+            remove_file(file_download_path)
+
+    def get_full_path(
+        self,
+        message_type: str,
+        msg_id: str,
+        sender_id: str,
+        file_download_path: str,
+    ) -> str:
+        """Generate the destination object path using folder configuration.
+
+        The destination folder is formatted with the current date, while
+        the filename is generated using the message and sender identifiers.
+
+        Args:
+            message_type: Message type used to retrieve folder configuration.
+            msg_id: Message identifier.
+            sender_id: Sender identifier.
+            file_download_path: Local file path used to extract the extension.
+
+        Returns:
+            The generated MinIO object path.
+
+        Raises:
+            KeyError: If the message type is missing from the configuration.
+            Exception: Propagates errors encountered during path generation.
         """
         try:
-            extension = file_download_path.split('.')[-1]
-            date = datetime.now().strftime('%Y-%m-%d')
-            
-            # 1. Fetch the target message configuration block from your new structured YAML
+            extension = file_download_path.split(".")[-1]
+            date = datetime.now().strftime("%Y-%m-%d")
+
             msg_config = self.folder_config.get(message_type)
             if not msg_config:
-                raise KeyError(f"Message type '{message_type}' is missing from the folder configuration.")
-            
-            # 2. Extract and format the folder path string
-            folder = msg_config['fileLocation'].format(date=date)
-            
-            # 3. Extract and format the file string using your updated snake_case parameters
-            file_pattern = msg_config['filename']
-            file = f"{file_pattern.format(message_id=msg_id, sender_id=sender_id)}.{extension}"
-            
-            # 4. Join components safely into a unified absolute destination path string
-            path = os.path.join(folder, file)
-            self.log.info(f'get_full_path: {path}')
-            return path
-            
-        except Exception as e:
-            self.log.error(f'get_full_path error processing paths: {e}', exc_info=True)
-            raise e
+                raise KeyError(
+                    f"Message type '{message_type}' is missing "
+                    "from the folder configuration."
+                )
 
+            folder = msg_config["fileLocation"].format(date=date)
+            file_pattern = msg_config["filename"]
+
+            filename = (
+                f"{file_pattern.format(message_id=msg_id, sender_id=sender_id)}."
+                f"{extension}"
+            )
+
+            path = os.path.join(folder, filename)
+            self.log.info("Generated destination path: %s", path)
+
+            return path
+
+        except Exception:
+            self.log.exception("Error generating destination path")
+            raise
