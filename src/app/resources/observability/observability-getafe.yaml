@@ -1,0 +1,59 @@
+app_name: omis-pulling-service-test
+orchestrator: KUBERNETES
+description: "Microservice that retrieves records from PostgreSQL to process files in MinIO and store them in a new destination."
+type_job: PYTHON
+max_workers: 10
+environment: DEV
+
+collectors:
+#  -
+#    type: postgres
+#    dbname: postgres
+#    user: postgres
+#    password: buWLN01mBE
+#    host: 132.220.149.163
+#    port: 5432
+#    table: traces
+#    attempts: 10
+#    sleep: 1
+  -
+    type: console
+    enable: true
+
+  -
+    type: datahub
+    attempts: 1
+    sleep: 1
+    input: rest
+#    url: "http://localhost:8080"
+    url: "http://20.61.236.97:8080"
+    token: "eyJhbGciOiJIUzI1NiJ9.eyJhY3RvclR5cGUiOiJVU0VSIiwiYWN0b3JJZCI6ImRhdGFodWIiLCJ0eXBlIjoiUEVSU09OQUwiLCJ2ZXJzaW9uIjoiMiIsImp0aSI6ImYyYTBjNDc0LTJjN2QtNDliYi04OWFhLWE0OTc3ZDA1YjI0YiIsInN1YiI6ImRhdGFodWIiLCJpc3MiOiJkYXRhaHViLW1ldGFkYXRhLXNlcnZpY2UifQ.Ay2c0VAIJvu2OQN26gh1PdlAPeAiMWWt3CavTxkvwrA"
+    dataflow:
+      dataflow_name: "Data Ingestion Pulling"
+      description: "Descarga, validación checksum y guardado en minio de ficheros."
+#      externarl_url: "http"
+      tags:
+        - omis-pulling-service
+      customProperties:
+        app_name: OMIS PULLING SERVICE
+
+    platforms:
+
+      - platform: KUBERNETES
+        name: KUBERNETES
+        logo_url: 'https://upload.wikimedia.org/wikipedia/commons/3/39/Kubernetes_logo_without_workmark.svg'
+
+      - platform: MinIO
+        name: MinIO
+        logo_url: 'https://www.ochobitshacenunbyte.com/wp-content/uploads/2022/09/minio-logo-4.png'
+
+      - platform: PostgreSQL
+        name: PostgreSQL
+        logo_url: 'https://upload.wikimedia.org/wikipedia/commons/2/29/Postgresql_elephant.svg'
+
+#  -
+#    type: loky
+#    url: 'http://localhost:3100/loki/api/v1/push'
+#    attempts: 10
+#    sleep: 1
+

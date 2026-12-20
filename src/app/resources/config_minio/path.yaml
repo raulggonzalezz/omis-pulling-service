@@ -1,0 +1,27 @@
+Msg-type.FileName:
+  ACLogbook: "msg-ac-logbook-rpt-ed-[msg_id]-[file_uid]"
+  EquipmentLogbook: "msg-equip-logbook-rpt-ed-[msg_id]-[file_uid]"
+  EngineeringDocument: "msg-sb-ad-mod-emboniment-rpt-ed-[msg_id]-[file_uid]"
+  OperationReport: "msg-ac-operation-ed-rpt-[msg_id]-[file_uid]"
+  CMSData: "msg-cms-data-files-ed-[msg_id]-[file_uid]"
+  RPASRecording: "msg-ac-recording-data-files-ed-[msg_id]-[file_uid]"
+  SoftwareUpdateReport: "msg-sw-update-report-rpt-ed-[msg_id]-[file_uid]"
+  SHMData: "msg-shm-data-files-ed-[msg_id]-[file_uid]"
+  ReferenceData: "msg-refdata-feedback-dump-ed-[msg_id]-[file_uid]"
+  RLMISConfiguration: "msg-rlmis-config-dump-ed-[msg_id]-[file_uid]"
+
+Msg-type.FileLocation:
+  ACLogbook: "raw/ed/ac-logbook-rpt/[date]/incoming/"
+  EquipmentLogbook: "raw/ed/equip-logbook-rpt/[date]/incoming/"
+  EngineeringDocument: "raw/ed/sb-ad-mod-emboniment-rpt/[date]/incoming/"
+  OperationReport: "raw/ed/ac-operation-rpt/[date]/incoming/"
+  CMSData: "raw/ed/cms-data-files/[date]/incoming/"
+  RPASRecording: "raw/ed/ac-recording-data-files/[date]/incoming/"
+  SoftwareUpdateReport: "raw/ed/sw-update-report-rpt/[date]/incoming/"
+  SHMData: "raw/ed/shm-data-files/[date]/incoming/"
+  ReferenceData: "raw/ed/refdata-feedback-dump/[date]/incoming/"
+  RLMISConfiguration: "raw/ed/rlmis-config-dump/[date]/incoming/"
+
+
+Acknowledge-API-OMIS:
+  placeholder: "placeholder"

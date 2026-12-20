@@ -1,0 +1,9 @@
+app_name: omis_pulling_service
+max_workers: 10
+environment: DEV
+
+collectors:
+  -
+    type: console
+    enable: true
+

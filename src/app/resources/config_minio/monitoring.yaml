@@ -1,0 +1,27 @@
+app_name: omis_pulling_service
+max_workers: 10
+environment: DEV
+
+collectors:
+#  -
+#    type: postgres
+#    dbname: postgres
+#    user: postgres
+#    password: buWLN01mBE
+#    host: 132.220.149.163
+#    port: 5432
+#    table: traces
+#    attempts: 10
+#    sleep: 1
+  -
+    type: console
+    enable: true
+
+
+
+#  -
+#    type: loky
+#    url: 'http://localhost:3100/loki/api/v1/push'
+#    attempts: 10
+#    sleep: 1
+

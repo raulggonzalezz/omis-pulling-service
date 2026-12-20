@@ -1,0 +1,34 @@
+postgres:
+  dbname: "mydatabase"
+  user: "admin"
+  password: "admin123"
+  host: "localhost"
+  port: "5432"
+  attempts: 10
+  sleep: 1
+
+logger:
+  path: logs/isdf/ed
+
+format:
+  - .avro
+  - .csv
+  - .json
+  - .orc
+  - .parquet
+  - .xml
+
+downloader:
+  path: /files
+
+scheduler:
+  cron: '*/10 * * * * *'
+
+minion:
+  host: localhost
+  port: 9000
+  user: minioadmin
+  password: minioadmin123
+  bucket: isdf
+  secure: False
+  folder_config: 'path.yaml'
